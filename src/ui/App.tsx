@@ -193,6 +193,8 @@ const INPUT_STYLE = {
 
 type Mode = "idle" | "work" | "workDone" | "break" | "breakDone";
 
+const DEFAULT_WORK_MS = 20 * 60_000;
+
 export default function App() {
   // Keep a string so the user can clear the field (no forced 0)
   const [minutesInput, setMinutesInput] = useState<string>("20");
@@ -207,6 +209,9 @@ export default function App() {
   // Ref to read minutesInput in stable callbacks without re-creating them
   const minutesInputRef = useRef(minutesInput);
   minutesInputRef.current = minutesInput;
+
+  // Length of the last work session that really started
+  const lastWorkMsRef = useRef(DEFAULT_WORK_MS);
 
   const incMinutes = useCallback(() => {
     let n = parseInt(minutesInputRef.current || "0", 10);
@@ -243,7 +248,7 @@ export default function App() {
   // Auto-start 20 minutes timer on app initialization
   useEffect(() => {
     const timer = setTimeout(() => {
-      setTarget(performance.now() + 20 * 60_000); // 20 minutes in milliseconds
+      setTarget(performance.now() + DEFAULT_WORK_MS);
       setMode("work");
     }, 0);
     return () => clearTimeout(timer);
@@ -290,6 +295,21 @@ export default function App() {
     return baseMs;
   }, [target, now, mode, baseMs]);
 
+  // Work restarts by itself after a break, so it can't trust the field: a stray
+  // key or scroll may have left it empty or 0. A 0-minute session ends at once
+  // and rings again after every 23 s break, so reuse the last real length.
+  const resumeWork = useCallback(() => {
+    const duration = baseMs > 0 ? baseMs : lastWorkMsRef.current;
+    lastWorkMsRef.current = duration;
+    if (baseMs <= 0) setMinutesInput(String(duration / 60_000));
+    setTarget(performance.now() + duration);
+    setMode("work");
+    requestAnimationFrame(() => {
+      minutesRef.current?.focus();
+      minutesRef.current?.select();
+    });
+  }, [baseMs]);
+
   const displayTime = useMemo(() => formatTime(remaining), [remaining]);
 
   const running =
@@ -306,21 +326,15 @@ export default function App() {
     } else if (mode === "break") {
       setTarget(null);
       // Play the sound twice, then auto-restart work (no button)
-      playBreakEndTwiceThen(() => {
-        setTarget(performance.now() + baseMs);
-        setMode("work");
-        requestAnimationFrame(() => {
-          minutesRef.current?.focus();
-          minutesRef.current?.select();
-        });
-      });
+      playBreakEndTwiceThen(resumeWork);
     }
-  }, [remaining, target, mode, playWorkEnd, playBreakEndTwiceThen, baseMs]);
+  }, [remaining, target, mode, playWorkEnd, playBreakEndTwiceThen, resumeWork]);
 
   const startWork = useCallback(() => {
     stopAll();
     const duration = baseMs;
     if (duration <= 0) return;
+    lastWorkMsRef.current = duration;
     setTarget(performance.now() + duration);
     setMode("work");
     // Keep focus on the field and select the value
@@ -334,6 +348,7 @@ export default function App() {
     stopAll();
     const duration = baseMs;
     if (duration <= 0) return;
+    lastWorkMsRef.current = duration;
     setTarget(performance.now() + duration);
     setMode("work");
     requestAnimationFrame(() => {
@@ -351,13 +366,8 @@ export default function App() {
 
   const restartAfterBreak = useCallback(() => {
     stopAll();
-    setTarget(performance.now() + baseMs);
-    setMode("work");
-    requestAnimationFrame(() => {
-      minutesRef.current?.focus();
-      minutesRef.current?.select();
-    });
-  }, [baseMs, stopAll]);
+    resumeWork();
+  }, [resumeWork, stopAll]);
 
   const stopAllFlow = useCallback(() => {
     stopAll();
